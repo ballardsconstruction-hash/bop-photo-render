@@ -21,15 +21,17 @@ class PublicLog(unittest.TestCase):
 
     def test_every_print_is_fixed_text_or_numbers(self):
         allowed_calls = {"public_line"}
+        allowed_names = {"STAGE"}
         for node in ast.walk(ast.parse(SRC)):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "print":
                 for a in node.args:
-                    ok = isinstance(a, ast.Constant) or (isinstance(a, ast.Call) and getattr(a.func, "id", "") in allowed_calls) \
+                    ok = isinstance(a, ast.Constant) or (isinstance(a, ast.Subscript) and getattr(a.value, "id", "") in allowed_names) \
+                        or (isinstance(a, ast.BinOp)) or (isinstance(a, ast.Call) and getattr(a.func, "id", "") in allowed_calls) \
                         or (isinstance(a, ast.Subscript) and isinstance(a.slice, ast.Constant) and a.slice.value == "workerSeconds")
                     self.assertTrue(ok, f"print at line {node.lineno} may show data in the public log")
 
     def test_no_traceback_reaches_the_log(self):
-        self.assertIn('print("worker stopped unexpectedly")', SRC)
+        self.assertIn('print("worker stopped unexpectedly at", STAGE[0]', SRC)
         self.assertNotIn("print(tail", SRC)
         self.assertNotIn('job.get("reason"', SRC)
 

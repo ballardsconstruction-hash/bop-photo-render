@@ -37,12 +37,15 @@ def env(k):
 
 
 _ANON = []
+STAGE = ["start"]  # fixed step names only; shown in the public log when the worker stops unexpectedly
+HTTP = [0]
 
 
 def anon_key():
     if _ANON:
         return _ANON[0]
     k = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+    STAGE[0] = "public key lookup"
     if not k:
         page = os.environ.get("PHOTO_APP_URL", "https://app.ballardandson.com/")
         with urllib.request.urlopen(urllib.request.Request(page, headers={"User-Agent": "bop-photo-render"}), timeout=60) as r:
@@ -64,6 +67,7 @@ def call(action, **body):
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
+        HTTP[0] = e.code
         msg = e.read().decode(errors="replace")[:300]
         raise RuntimeError(f"{action} failed ({e.code}): {msg}") from None
 
@@ -105,6 +109,7 @@ def main():
         raise SystemExit("bad request id")
     run = os.environ.get("GITHUB_RUN_ID", "local")
     t0 = time.time()
+    STAGE[0] = "claim"
     job = call("claim", id=rid, runId=run)
     if not job.get("ok"):
         print("nothing to do")
@@ -151,6 +156,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except SystemExit:
         raise
-    except BaseException:  # noqa: BLE001 - never let a traceback (with links or names) reach the public log
-        print("worker stopped unexpectedly")
+    except BaseException as e:  # noqa: BLE001 - never let a traceback (with links or names) reach the public log
+        code = HTTP[0] or getattr(e, "code", 0)
+        print("worker stopped unexpectedly at", STAGE[0], "(" + type(e).__name__ + (f" {int(code)}" if isinstance(code, int) and code else "") + ")")
         sys.exit(1)

@@ -1,0 +1,349 @@
+"""📷 Photo render worker: builds a Blender (Cycles) scene from a BOP `bop-photo-scene` request and renders it from the
+user's own 3D camera (BOP B13 = ARCHCAD R-PHOTO; generalised from ARCHCAD research/render-prototype/build_scene.py,
+the owner-approved Two-Tone kitchen render of 2026-12-11).
+
+usage: python photo_render.py <request.json[.gz]> <out_dir> [--samples N] [--scale F] [--blend]
+writes <out_dir>/photo.jpg (full size), <out_dir>/preview.jpg (1280 px long edge), <out_dir>/render.json (stats).
+
+Everything comes from the model: BOP's own triangles for the items, floor and walls (with their real door and window
+models), the model's colours, roughness, metalness, glass, textures and lights. No can lights are added (owner: "rather
+have no can lights than too many"); the only light added is the daylight (sky + sun through the windows) and a soft
+fill on the camera side. The ceiling is a flat ceiling at the room height (BOP does not model ceiling finishes).
+"""
+import argparse
+import base64
+import json
+import math
+import os
+import random
+import sys
+import tempfile
+import time
+
+import bpy
+from mathutils import Vector
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import photo_scene as PS  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("request")
+ap.add_argument("out_dir")
+ap.add_argument("--samples", type=int, default=0, help="override the request's samples (tests)")
+ap.add_argument("--scale", type=float, default=1.0, help="scale the output size (tests)")
+ap.add_argument("--blend", action="store_true", help="also save the .blend")
+args = ap.parse_args([a for a in sys.argv[1:] if a != "--"])
+
+T0 = time.time()
+D = PS.load(args.request)
+OUT = D["output"]
+MODE = OUT["mode"]
+LK = dict(PS.LOOK[MODE])
+LK["exposure"] = PS.exposure(D)
+for k, env in (("exposure", "EXPO"), ("sky", "SKY"), ("sun", "SUN"), ("fill", "FILL")):
+    if os.environ.get(env):
+        LK[k] = float(os.environ[env])
+IN = PS.IN
+os.makedirs(args.out_dir, exist_ok=True)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scn = bpy.context.scene
+col = scn.collection
+tmp = tempfile.mkdtemp(prefix="bop-photo-")
+
+
+# ---------------- materials ----------------
+def principled(name, color=(0.8, 0.8, 0.8, 1), rough=0.5, metal=0.0):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    b = m.node_tree.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value = color
+    b.inputs["Roughness"].default_value = rough
+    b.inputs["Metallic"].default_value = metal
+    return m, b
+
+
+IMAGES = {}
+
+
+def image_for(tex_id):
+    if tex_id in IMAGES:
+        return IMAGES[tex_id]
+    img = None
+    for t in D.get("textures") or []:
+        if t.get("id") == tex_id:
+            head, b64 = t["data"].split(",", 1)
+            ext = ".png" if "png" in head else ".jpg"
+            path = os.path.join(tmp, tex_id + ext)
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(b64))
+            img = bpy.data.images.load(path)
+            img.pack()
+            break
+    IMAGES[tex_id] = img
+    return img
+
+
+MAT = {}
+
+
+def mat_for(g):
+    key = (g["rgb"], round(g.get("a", 1), 2), g.get("r", 0.8), g.get("m", 0), g.get("e", 0), g.get("tex"))
+    if key in MAT:
+        return MAT[key]
+    h, a, r, mt, e, tex = key
+    kind = PS.material_kind(g)
+    m, b = principled(f"m{len(MAT)}_{kind}", PS.rgba(h), max(0.05, r), mt)
+    if kind == "glass":
+        # clear glass tinted by the model's colour as much as it is opaque (BOP window glass is light blue at 35 %)
+        c = PS.rgba(h)
+        b.inputs["Base Color"].default_value = tuple(1 - a * 0.6 * (1 - v) for v in c[:3]) + (1,)
+        b.inputs["Transmission Weight"].default_value = 1.0
+        b.inputs["Roughness"].default_value = min(r, 0.05)
+        b.inputs["IOR"].default_value = 1.5
+    elif kind == "light":
+        b.inputs["Emission Color"].default_value = PS.rgba(e)
+        b.inputs["Emission Strength"].default_value = LK["emission"]
+    elif kind == "texture":
+        img = image_for(tex)
+        if img is not None:
+            N, L = m.node_tree.nodes, m.node_tree.links
+            uv = N.new("ShaderNodeUVMap")
+            uv.uv_map = "UVMap"
+            ti = N.new("ShaderNodeTexImage")
+            ti.image = img
+            ti.interpolation = "Linear"
+            L.new(uv.outputs["UV"], ti.inputs["Vector"])
+            if h != 0xFFFFFF:
+                mix = N.new("ShaderNodeMix")
+                mix.data_type = "RGBA"
+                mix.blend_type = "MULTIPLY"
+                mix.inputs["Factor"].default_value = 1.0
+                L.new(ti.outputs["Color"], mix.inputs[6])
+                mix.inputs[7].default_value = PS.rgba(h)
+                L.new(mix.outputs[2], b.inputs["Base Color"])
+            else:
+                L.new(ti.outputs["Color"], b.inputs["Base Color"])
+    elif kind == "brushed":
+        b.inputs["Roughness"].default_value = max(0.18, min(r, 0.3))
+        b.inputs["Anisotropic"].default_value = 0.5
+    elif kind == "polished":
+        b.inputs["Coat Weight"].default_value = 0.25
+    MAT[key] = m
+    return m
+
+
+# ---------------- BOP geometry: items, floor and walls ----------------
+CAM_P = D["camera"]["p"]
+FACES = {f["i"]: f for f in D.get("faces") or []}
+stats = {"groups": 0, "tris": 0, "hiddenWalls": []}
+
+
+def add_group(gi, g, prefix, separate=False):
+    pos, idx = g["pos"], g["idx"]
+    verts = [PS.to_blender(pos[i], pos[i + 1], pos[i + 2]) for i in range(0, len(pos), 3)]
+    if separate:  # overlapping trim boxes: keep their coplanar faces apart (see photo_scene.part_offsets)
+        verts = [(v[0] + o[0], v[1] + o[1], v[2] + o[2]) for v, o in zip(verts, PS.part_offsets(len(verts), idx))]
+    faces = [(idx[i], idx[i + 1], idx[i + 2]) for i in range(0, len(idx), 3)]
+    me = bpy.data.meshes.new(f"{prefix}{gi}")
+    me.from_pydata(verts, [], faces)
+    if g.get("uv") and g.get("tex"):
+        uvl = me.uv_layers.new(name="UVMap")
+        uv = g["uv"]
+        for loop in me.loops:
+            k = loop.vertex_index
+            uvl.data[loop.index].uv = (uv[2 * k], uv[2 * k + 1])
+    me.validate()
+    me.update()
+    ob = bpy.data.objects.new(f"{prefix}{gi}_{str(g.get('item', ''))[:16]}", me)
+    col.objects.link(ob)
+    ob.data.materials.append(mat_for(g))
+    kind = PS.material_kind(g)
+    if kind == "glass" or not g.get("item"):
+        ob.visible_shadow = False  # glass lets the sun in; wall facings: the room walls cast the shadow
+    stats["groups"] += 1
+    stats["tris"] += len(faces)
+    return ob
+
+
+for gi, g in enumerate(D.get("groups") or []):
+    if g["rgb"] == PS.HINGE_MARKER_RGB:
+        continue
+    add_group(gi, g, "g")
+
+for gi, g in enumerate(D.get("walls") or []):
+    ob = add_group(gi, g, "w", separate=True)
+    item = str(g.get("item", ""))
+    if item.startswith("wall:"):
+        try:
+            face = FACES.get(int(item[5:]))
+        except ValueError:
+            face = None
+        if face and PS.wall_hidden(face, CAM_P):
+            # BOP's own cutaway: the wall still casts the sun's shadow, but camera and bounce rays pass through it,
+            # so faces touching it (the slab under it, the ends of the walls that meet it) are not left pitch black
+            for vis in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission"):
+                setattr(ob, vis, False)
+            stats["hiddenWalls"].append(face["i"])
+stats["hiddenWalls"] = sorted(set(stats["hiddenWalls"]))
+
+
+def box(name, x0, x1, y0, y1, z0, z1, mat):
+    me = bpy.data.meshes.new(name)
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    f = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    me.from_pydata(v, [], f)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    col.objects.link(ob)
+    ob.data.materials.append(mat)
+    return ob
+
+
+# ---------------- room shell: slab under the floor, ceiling, outdoors ----------------
+bx0, bx1, bz0, bz1 = PS.bounds(D)
+R = D["room"]
+T = max([R.get("thick") or 4.5] + [v for v in (R.get("wallThick") or []) if isinstance(v, (int, float))]) + 1.0
+H = R["height"]
+X0, X1 = (bx0 - T) * IN, (bx1 + T) * IN
+Y0, Y1 = -(bz1 + T) * IN, -(bz0 - T) * IN  # Blender y = -plan z
+slab_m, _ = principled("slab", PS.rgba(0xD8D4CC), 0.9)
+box("slab", X0, X1, Y0, Y1, -6 * IN, -0.05 * IN, slab_m)
+if PS.ceiling_shown(D):
+    ceil_m, _ = principled("ceiling (flat, white)", PS.rgba(0xF4F2EE), 0.9)
+    box("ceiling", X0, X1, Y0, Y1, H * IN, (H + 6) * IN, ceil_m)
+    stats["ceiling"] = True
+else:
+    stats["ceiling"] = False
+
+TREES = os.environ.get("TREES", "1") == "1"
+gm, _ = principled("lawn", (0.09, 0.14, 0.05, 1), 0.9)
+cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
+box("ground", cx - 400, cx + 400, cy - 400, cy + 400, -0.4, -0.35, gm)
+if TREES:  # scenery seen through the windows (as in the approved render); not part of the design
+    random.seed(7)
+    tm, _ = principled("trees", (0.05, 0.11, 0.035, 1), 0.85)
+    tk, _ = principled("trunk", (0.08, 0.06, 0.04, 1), 0.9)
+    rad = max(X1 - X0, Y1 - Y0) / 2
+    for i in range(26):
+        ang = random.uniform(0, 2 * math.pi)
+        dist = rad + random.uniform(7, 25)
+        x, y = cx + dist * math.cos(ang), cy + dist * math.sin(ang)
+        r = random.uniform(2.2, 4.2)
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r, location=(x, y, r * 0.9 + random.uniform(1.5, 3.5)))
+        t = bpy.context.active_object
+        t.scale = (1, 1, random.uniform(0.8, 1.2))
+        t.data.materials.append(tm)
+        dm = t.modifiers.new("d", "DISPLACE")
+        tx = bpy.data.textures.new("n%d" % i, "CLOUDS")
+        tx.noise_scale = 0.9
+        dm.texture = tx
+        dm.strength = 1.1
+        box("trunk", x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.35, r, tk)
+
+# ---------------- light: sky, sun through the windows, camera-side fill ----------------
+world = bpy.data.worlds.new("sky")
+scn.world = world
+world.use_nodes = True
+wn, wl = world.node_tree.nodes, world.node_tree.links
+sd = Vector(PS.sun_direction(D))
+if os.environ.get("SUNDIR"):
+    sd = Vector([float(v) for v in os.environ["SUNDIR"].split(",")]).normalized()
+sky = wn.new("ShaderNodeTexSky")
+for st in ("MULTIPLE_SCATTERING", "NISHITA"):
+    try:
+        sky.sky_type = st
+        break
+    except Exception:
+        pass
+try:
+    sky.sun_disc = False  # the sun lamp is the sun; no second disc in the sky
+except Exception:
+    pass
+sky.sun_elevation = math.asin(max(0.02, -sd.z))
+sky.sun_rotation = math.atan2(-sd.x, -sd.y) % (2 * math.pi)
+bg = wn["Background"]
+bg.inputs["Strength"].default_value = LK["sky"]
+wl.new(sky.outputs["Color"], bg.inputs["Color"])
+
+sun = bpy.data.lights.new("sun", "SUN")
+sun.energy = LK["sun"]
+sun.angle = math.radians(2.5)
+sun.color = LK["sun_color"]
+so = bpy.data.objects.new("sun", sun)
+col.objects.link(so)
+so.rotation_euler = sd.to_track_quat("-Z", "Y").to_euler()
+
+fill = bpy.data.lights.new("fill", "AREA")
+fill.energy = LK["fill"]
+fill.size = 2.5
+fill.color = (1.0, 0.96, 0.9)
+fo = bpy.data.objects.new("fill", fill)
+col.objects.link(fo)
+floc, ftgt = PS.fill_light(D)
+fo.location = floc
+fo.rotation_euler = (Vector(ftgt) - Vector(floc)).to_track_quat("-Z", "Y").to_euler()
+fo.visible_camera = False
+
+# ---------------- camera: the user's own 3D camera ----------------
+C = PS.camera(D)
+cd = bpy.data.cameras.new("cam")
+cd.sensor_fit = C["sensor_fit"]
+cd.sensor_height = C["sensor_height"]
+cd.lens = C["lens"]
+cd.clip_start = 0.02
+cd.clip_end = 1000
+cam = bpy.data.objects.new("cam", cd)
+col.objects.link(cam)
+scn.camera = cam
+cam.location = C["location"]
+cam.rotation_euler = (Vector(C["target"]) - Vector(C["location"])).to_track_quat("-Z", "Y").to_euler()
+
+# ---------------- render ----------------
+W, Hh = max(64, int(C["width"] * args.scale)), max(64, int(C["height"] * args.scale))
+scn.render.engine = "CYCLES"
+scn.cycles.device = "CPU"
+scn.cycles.samples = args.samples or OUT["samples"]
+scn.cycles.use_adaptive_sampling = True
+scn.cycles.use_denoising = True
+try:
+    scn.cycles.denoiser = "OPENIMAGEDENOISE"
+except Exception:
+    pass
+scn.cycles.max_bounces = 8
+scn.cycles.diffuse_bounces = 4
+scn.cycles.glossy_bounces = 4
+scn.cycles.transmission_bounces = 8
+scn.cycles.light_sampling_threshold = 0.01
+scn.view_settings.view_transform = "AgX"
+try:
+    scn.view_settings.look = LK["look"]
+except Exception:
+    pass
+scn.view_settings.exposure = LK["exposure"]
+scn.render.resolution_x, scn.render.resolution_y, scn.render.resolution_percentage = W, Hh, 100
+scn.render.threads_mode = "AUTO"
+scn.render.image_settings.file_format = "JPEG"
+scn.render.image_settings.quality = 92
+photo = os.path.join(args.out_dir, "photo.jpg")
+scn.render.filepath = photo
+if args.blend:
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(args.out_dir, "scene.blend"))
+T1 = time.time()
+bpy.ops.render.render(write_still=True)
+T2 = time.time()
+
+# preview for the Photos list and the email: 1280 px long edge
+img = bpy.data.images.load(photo)
+k = min(1.0, 1280 / max(W, Hh))
+img.scale(max(1, int(W * k)), max(1, int(Hh * k)))
+img.file_format = "JPEG"
+img.filepath_raw = os.path.join(args.out_dir, "preview.jpg")
+img.save()
+
+stats.update({"width": W, "height": Hh, "samples": scn.cycles.samples, "mode": MODE, "camera": C,
+              "sun": list(sd), "buildSeconds": round(T1 - T0, 1), "renderSeconds": round(T2 - T1, 1),
+              "totalSeconds": round(time.time() - T0, 1), "threads": scn.render.threads, "blender": bpy.app.version_string})
+with open(os.path.join(args.out_dir, "render.json"), "w") as f:
+    json.dump(stats, f, indent=1)
+print("DONE", json.dumps({k: stats[k] for k in ("width", "height", "samples", "renderSeconds", "totalSeconds", "groups", "tris")}))

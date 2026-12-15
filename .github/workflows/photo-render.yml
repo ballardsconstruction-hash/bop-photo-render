@@ -1,0 +1,69 @@
+# 📷 Photo render worker (BOP B13 = ARCHCAD R-PHOTO; PUBLIC repository for free Actions minutes, owner 2026-12-14; owner decisions 2026-12-11: no extra cost, not on the owner's
+# computer, no paid render service -> Blender on GitHub Actions within the plan's included minutes).
+#
+# Started by BOP's server function `photo-render-v001` (repository_dispatch "photo-render" with the request id); a
+# request can also be re-run by hand (workflow_dispatch). One request per run: render/photo_worker.py claims it,
+# renders it with Blender (render/photo_render.py) and uploads the pictures to BOP's private storage through one-time
+# signed links. The worker only holds PHOTO_WORKER_KEY; no database key, no customer data in the logs.
+#
+# Needs (owner, before go-live; see Backend Candidate/photo-render/README.md):
+#   secret   PHOTO_WORKER_KEY     same value as the Supabase function secret PHOTO_WORKER_KEY
+#   variable PHOTO_FUNCTION_URL   optional; defaults to https://wmzbxxgjyrskkwduzcfo.supabase.co/functions/v1/photo-render-v001
+#   variable SUPABASE_ANON_KEY    optional; the worker reads the public anon key from the live page when unset
+# Without them the run fails at the first step and nothing is touched.
+name: Photo render
+
+on:
+  repository_dispatch:
+    types: [photo-render]
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "Photo request id (uuid)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: photo-render-${{ github.event.client_payload.request_id || inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      REQUEST_ID: ${{ github.event.client_payload.request_id || inputs.request_id }}
+    steps:
+      - name: Check request and settings
+        env:
+          PHOTO_WORKER_KEY: ${{ secrets.PHOTO_WORKER_KEY }}
+          PHOTO_FUNCTION_URL: ${{ vars.PHOTO_FUNCTION_URL || 'https://wmzbxxgjyrskkwduzcfo.supabase.co/functions/v1/photo-render-v001' }}
+        run: |
+          [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "bad request id"; exit 1; }
+          [ -n "$PHOTO_WORKER_KEY" ] && [ -n "$PHOTO_FUNCTION_URL" ] || { echo "Photo render is not set up (secret PHOTO_WORKER_KEY)"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.13"
+      - name: Blender (bpy) from cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/bpy-venv
+          key: bpy-${{ runner.os }}-${{ runner.arch }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('render/requirements.txt') }}
+      - name: Install Blender (bpy)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv ~/bpy-venv
+          ~/bpy-venv/bin/pip install --quiet --no-cache-dir -r render/requirements.txt
+      - name: Render
+        env:
+          PHOTO_WORKER_KEY: ${{ secrets.PHOTO_WORKER_KEY }}
+          PHOTO_FUNCTION_URL: ${{ vars.PHOTO_FUNCTION_URL || 'https://wmzbxxgjyrskkwduzcfo.supabase.co/functions/v1/photo-render-v001' }}
+        run: ~/bpy-venv/bin/python render/photo_worker.py

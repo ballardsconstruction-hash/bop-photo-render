@@ -219,7 +219,7 @@ else:
 TREES = os.environ.get("TREES", "1") == "1"
 gm, _ = principled("lawn", (0.09, 0.14, 0.05, 1), 0.9)
 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
-box("ground", cx - 400, cx + 400, cy - 400, cy + 400, -0.4, -0.35, gm)
+OUTDOORS = [box("ground", cx - 400, cx + 400, cy - 400, cy + 400, -0.4, -0.35, gm)]
 if TREES:  # scenery seen through the windows (as in the approved render); not part of the design
     random.seed(7)
     tm, _ = principled("trees", (0.05, 0.11, 0.035, 1), 0.85)
@@ -234,12 +234,21 @@ if TREES:  # scenery seen through the windows (as in the approved render); not p
         t = bpy.context.active_object
         t.scale = (1, 1, random.uniform(0.8, 1.2))
         t.data.materials.append(tm)
+        OUTDOORS.append(t)
         dm = t.modifiers.new("d", "DISPLACE")
         tx = bpy.data.textures.new("n%d" % i, "CLOUDS")
         tx.noise_scale = 0.9
         dm.texture = tx
         dm.strength = 1.1
-        box("trunk", x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.35, r, tk)
+        OUTDOORS.append(box("trunk", x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.35, r, tk))
+# Owner 2026-12-16: the outdoors shows only through the windows (glass), never around the edges where the room is cut
+# away. The camera does not see the lawn, trees or sky directly; behind the cut-off room is a plain backdrop (BOP's own
+# 3D background colour), laid in after the render. The sky still lights the room as before.
+for o in OUTDOORS:
+    o.visible_camera = False
+BACKDROP = os.environ.get("BACKDROP", "f4f1ea")
+BACKDROP_RGB = [int(BACKDROP[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+stats["backdrop"] = "#" + BACKDROP
 
 # ---------------- light: sky, sun through the windows, camera-side fill ----------------
 world = bpy.data.worlds.new("sky")
@@ -323,15 +332,43 @@ except Exception:
 scn.view_settings.exposure = LK["exposure"]
 scn.render.resolution_x, scn.render.resolution_y, scn.render.resolution_percentage = W, Hh, 100
 scn.render.threads_mode = "AUTO"
-scn.render.image_settings.file_format = "JPEG"
-scn.render.image_settings.quality = 92
+scn.render.film_transparent = True  # direct view of the world (around the cut-off room) -> backdrop below
+try:
+    scn.render.film_transparent_glass = False  # through the window glass the outdoors stays
+except Exception:
+    pass
+scn.render.image_settings.file_format = "PNG"
+scn.render.image_settings.color_mode = "RGBA"
+scn.render.image_settings.color_depth = "8"
+raw = os.path.join(args.out_dir, "photo_raw.png")
 photo = os.path.join(args.out_dir, "photo.jpg")
-scn.render.filepath = photo
+scn.render.filepath = raw
 if args.blend:
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(args.out_dir, "scene.blend"))
 T1 = time.time()
 bpy.ops.render.render(write_still=True)
 T2 = time.time()
+
+# lay the render over the plain backdrop (straight alpha, display values) and save the JPEG
+import numpy as np
+img = bpy.data.images.load(raw)
+px = np.empty(len(img.pixels), dtype=np.float32)
+img.pixels.foreach_get(px)
+px = px.reshape(-1, 4)
+a = px[:, 3:4]
+px[:, :3] = px[:, :3] * a + np.array(BACKDROP_RGB, dtype=np.float32) * (1.0 - a)
+px[:, 3] = 1.0
+stats["backdropShare"] = round(float((a < 0.5).mean()), 4)
+img.pixels.foreach_set(px.ravel())
+img.file_format = "JPEG"
+img.filepath_raw = photo
+scn.render.image_settings.quality = 92
+img.save()
+bpy.data.images.remove(img)
+try:
+    os.remove(raw)
+except OSError:
+    pass
 
 # preview for the Photos list and the email: 1280 px long edge
 img = bpy.data.images.load(photo)

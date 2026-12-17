@@ -39,7 +39,8 @@ D = PS.load(args.request)
 OUT = D["output"]
 MODE = OUT["mode"]
 LK = dict(PS.LOOK[MODE])
-LK["exposure"] = PS.exposure(D)
+SITE = PS.site(D)  # ARCHCAD whole-building picture (T372); None for BOP's room requests
+LK["exposure"] = PS.site_exposure(D) if SITE else PS.exposure(D)
 for k, env in (("exposure", "EXPO"), ("sky", "SKY"), ("sun", "SUN"), ("fill", "FILL")):
     if os.environ.get(env):
         LK[k] = float(os.environ[env])
@@ -207,9 +208,20 @@ T = max([R.get("thick") or 4.5] + [v for v in (R.get("wallThick") or []) if isin
 H = R["height"]
 X0, X1 = (bx0 - T) * IN, (bx1 + T) * IN
 Y0, Y1 = -(bz1 + T) * IN, -(bz0 - T) * IN  # Blender y = -plan z
-slab_m, _ = principled("slab", PS.rgba(0xD8D4CC), 0.9)
-box("slab", X0, X1, Y0, Y1, -6 * IN, -0.05 * IN, slab_m)
-if PS.ceiling_shown(D):
+GZ = -0.35  # top of the lawn (Blender metres)
+if SITE:
+    # ARCHCAD models its own slabs, ceilings and site: no room slab or ceiling; the lawn at the model's grade (a
+    # little under it, so site paving at grade is not in the same plane) out past the model's extent.
+    sx0, sx1, sz0, sz1 = SITE["bounds"]
+    X0, X1, Y0, Y1 = sx0 * IN, sx1 * IN, -sz1 * IN, -sz0 * IN
+    GZ = (SITE["grade"] - 0.5) * IN
+    stats["ceiling"] = False
+else:
+    slab_m, _ = principled("slab", PS.rgba(0xD8D4CC), 0.9)
+    box("slab", X0, X1, Y0, Y1, -6 * IN, -0.05 * IN, slab_m)
+if SITE:
+    pass
+elif PS.ceiling_shown(D):
     ceil_m, _ = principled("ceiling (flat, white)", PS.rgba(0xF4F2EE), 0.9)
     box("ceiling", X0, X1, Y0, Y1, H * IN, (H + 6) * IN, ceil_m)
     stats["ceiling"] = True
@@ -219,7 +231,7 @@ else:
 TREES = os.environ.get("TREES", "1") == "1"
 gm, _ = principled("lawn", (0.09, 0.14, 0.05, 1), 0.9)
 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
-OUTDOORS = [box("ground", cx - 400, cx + 400, cy - 400, cy + 400, -0.4, -0.35, gm)]
+OUTDOORS = [box("ground", cx - 400, cx + 400, cy - 400, cy + 400, GZ - 0.05, GZ, gm)]
 if TREES:  # scenery seen through the windows (as in the approved render); not part of the design
     random.seed(7)
     tm, _ = principled("trees", (0.05, 0.11, 0.035, 1), 0.85)
@@ -230,7 +242,9 @@ if TREES:  # scenery seen through the windows (as in the approved render); not p
         dist = rad + random.uniform(7, 25)
         x, y = cx + dist * math.cos(ang), cy + dist * math.sin(ang)
         r = random.uniform(2.2, 4.2)
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r, location=(x, y, r * 0.9 + random.uniform(1.5, 3.5)))
+        if SITE and not PS.site_tree_clear(D, x, y, r):
+            continue
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=r, location=(x, y, GZ + 0.35 + r * 0.9 + random.uniform(1.5, 3.5)))
         t = bpy.context.active_object
         t.scale = (1, 1, random.uniform(0.8, 1.2))
         t.data.materials.append(tm)
@@ -240,22 +254,28 @@ if TREES:  # scenery seen through the windows (as in the approved render); not p
         tx.noise_scale = 0.9
         dm.texture = tx
         dm.strength = 1.1
-        OUTDOORS.append(box("trunk", x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.35, r, tk))
-# Owner 2026-12-16: the outdoors shows only through the windows (glass), never around the edges where the room is cut
-# away. The camera does not see the lawn, trees or sky directly; behind the cut-off room is a plain backdrop (BOP's own
-# 3D background colour), laid in after the render. The sky still lights the room as before.
-for o in OUTDOORS:
-    o.visible_camera = False
+        OUTDOORS.append(box("trunk", x - 0.15, x + 0.15, y - 0.15, y + 0.15, GZ, GZ + 0.35 + r, tk))
+# Owner 2026-12-16: in BOP's room pictures the outdoors shows only through the windows (glass), never around the edges
+# where the room is cut away. The camera does not see the lawn, trees or sky directly; behind the cut-off room is a
+# plain backdrop (BOP's own 3D background colour), laid in after the render. The sky still lights the room as before.
+# ARCHCAD site pictures (T372) are whole buildings on their own site: the camera sees the sky, the lawn and the model's
+# own site, so no backdrop there.
+BACKDROP_ON = PS.backdrop_shown(D)
 BACKDROP = os.environ.get("BACKDROP", "f4f1ea")
 BACKDROP_RGB = [int(BACKDROP[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
-stats["backdrop"] = "#" + BACKDROP
+if BACKDROP_ON:
+    for o in OUTDOORS:
+        o.visible_camera = False
+    stats["backdrop"] = "#" + BACKDROP
+else:
+    stats["backdrop"] = None
 
 # ---------------- light: sky, sun through the windows, camera-side fill ----------------
 world = bpy.data.worlds.new("sky")
 scn.world = world
 world.use_nodes = True
 wn, wl = world.node_tree.nodes, world.node_tree.links
-sd = Vector(PS.sun_direction(D))
+sd = Vector(PS.site_sun_direction(D) if SITE else PS.sun_direction(D))
 if os.environ.get("SUNDIR"):
     sd = Vector([float(v) for v in os.environ["SUNDIR"].split(",")]).normalized()
 sky = wn.new("ShaderNodeTexSky")
@@ -283,16 +303,18 @@ so = bpy.data.objects.new("sun", sun)
 col.objects.link(so)
 so.rotation_euler = sd.to_track_quat("-Z", "Y").to_euler()
 
-fill = bpy.data.lights.new("fill", "AREA")
-fill.energy = LK["fill"]
-fill.size = 2.5
-fill.color = (1.0, 0.96, 0.9)
-fo = bpy.data.objects.new("fill", fill)
-col.objects.link(fo)
-floc, ftgt = PS.fill_light(D)
-fo.location = floc
-fo.rotation_euler = (Vector(ftgt) - Vector(floc)).to_track_quat("-Z", "Y").to_euler()
-fo.visible_camera = False
+FILL_AT = PS.site_fill(D) if SITE else PS.fill_light(D)
+if FILL_AT:
+    fill = bpy.data.lights.new("fill", "AREA")
+    fill.energy = LK["fill"]
+    fill.size = 2.5
+    fill.color = (1.0, 0.96, 0.9)
+    fo = bpy.data.objects.new("fill", fill)
+    col.objects.link(fo)
+    floc, ftgt = FILL_AT
+    fo.location = floc
+    fo.rotation_euler = (Vector(ftgt) - Vector(floc)).to_track_quat("-Z", "Y").to_euler()
+    fo.visible_camera = False
 
 # ---------------- camera: the user's own 3D camera ----------------
 C = PS.camera(D)
@@ -332,7 +354,7 @@ except Exception:
 scn.view_settings.exposure = LK["exposure"]
 scn.render.resolution_x, scn.render.resolution_y, scn.render.resolution_percentage = W, Hh, 100
 scn.render.threads_mode = "AUTO"
-scn.render.film_transparent = True  # direct view of the world (around the cut-off room) -> backdrop below
+scn.render.film_transparent = BACKDROP_ON  # room pictures: direct view of the world (around the cut-off room) -> backdrop below
 try:
     scn.render.film_transparent_glass = False  # through the window glass the outdoors stays
 except Exception:
@@ -378,7 +400,7 @@ img.file_format = "JPEG"
 img.filepath_raw = os.path.join(args.out_dir, "preview.jpg")
 img.save()
 
-stats.update({"width": W, "height": Hh, "samples": scn.cycles.samples, "mode": MODE, "camera": C,
+stats.update({"site": SITE["kind"] if SITE else None, "width": W, "height": Hh, "samples": scn.cycles.samples, "mode": MODE, "camera": C,
               "sun": list(sd), "buildSeconds": round(T1 - T0, 1), "renderSeconds": round(T2 - T1, 1),
               "totalSeconds": round(time.time() - T0, 1), "threads": scn.render.threads, "blender": bpy.app.version_string})
 with open(os.path.join(args.out_dir, "render.json"), "w") as f:

@@ -90,7 +90,70 @@ def validate(d):
         if not (isinstance(f, dict) and isinstance(f.get("i"), int) and _num(f.get("x0")) and _num(f.get("z0"))
                 and isinstance(f.get("n"), list) and len(f["n"]) == 2 and all(_num(v) for v in f["n"])):
             raise BadRequest("bad wall face")
+    s = d.get("site")
+    if s is not None:
+        if not (isinstance(s, dict) and s.get("kind") in ("interior", "exterior") and _num(s.get("grade"))
+                and isinstance(s.get("bounds"), list) and len(s["bounds"]) == 4 and all(_num(v) for v in s["bounds"])):
+            raise BadRequest("bad site")
     return d
+
+
+def site(d):
+    """ARCHCAD's whole-building picture (T372): {kind: interior | exterior, grade, bounds [x0, x1, z0, z1], top} in BOP
+    inches. None for BOP's own room requests, which render exactly as before."""
+    s = d.get("site")
+    return s if isinstance(s, dict) and s.get("kind") in ("interior", "exterior") else None
+
+
+def backdrop_shown(d):
+    """Owner 2026-12-16: BOP's room pictures show the outdoors only through the window glass, with a plain backdrop
+    where the room is cut away. ARCHCAD site pictures (T372) are whole buildings on their own site: the camera sees
+    the sky, the lawn and the model's site directly, so no backdrop."""
+    return site(d) is None
+
+
+def site_exposure(d):
+    """Site mode: an interior view is exposed as BOP's approved room view under a ceiling; an exterior view in direct
+    sun and open sky as BOP's view from above (LOOK[mode].above_ceiling stops darker)."""
+    lk = LOOK[d["output"]["mode"]]
+    return lk["exposure"] if site(d)["kind"] == "interior" else lk["exposure"] - lk["above_ceiling"]
+
+
+def site_sun_direction(d):
+    """Site mode: the sun over the camera's shoulder (35 degrees off the view direction in plan, LOOK[mode].sun_elev
+    high), so the faces the camera looks at are in sunlight, as architectural photographs are taken."""
+    elev = math.radians(LOOK[d["output"]["mode"]]["sun_elev"])
+    c = d["camera"]
+    vx, vy = to_blender(*c["t"])[0] - to_blender(*c["p"])[0], to_blender(*c["t"])[1] - to_blender(*c["p"])[1]
+    L = math.hypot(vx, vy)
+    vx, vy = (vx / L, vy / L) if L > 1e-6 else (-0.6, -0.35)
+    t = math.radians(35)
+    hx, hy = vx * math.cos(t) - vy * math.sin(t), vx * math.sin(t) + vy * math.cos(t)
+    return (hx * math.cos(elev), hy * math.cos(elev), -math.sin(elev))
+
+
+def site_fill(d):
+    """Site mode: the camera-side fill only for an interior view (just behind and above the camera, aimed at the
+    target), as BOP's room fill; outdoors the sun and sky light the building. (location, target) in Blender, or None."""
+    if site(d)["kind"] != "interior":
+        return None
+    p, t = d["camera"]["p"], d["camera"]["t"]
+    dx, dz = p[0] - t[0], p[2] - t[2]
+    L = math.hypot(dx, dz) or 1.0
+    back = min(24.0, L)
+    return to_blender(p[0] + dx / L * back, p[1] + 12, p[2] + dz / L * back), to_blender(*t)
+
+
+def site_tree_clear(d, x, y, r):
+    """Site mode: a scenery tree (Blender x, y, radius in metres) stays out of the camera's line of sight to its
+    target (3 m of air past its crown), so no tree stands in front of the building."""
+    c = d["camera"]
+    ax, ay = to_blender(*c["p"])[:2]
+    bx, by = to_blender(*c["t"])[:2]
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    k = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+    return math.hypot(x - (ax + k * dx), y - (ay + k * dy)) > r + 3.0
 
 
 def to_blender(x, y, z):

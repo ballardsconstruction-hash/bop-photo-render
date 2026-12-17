@@ -59,6 +59,27 @@ class SiteMode(unittest.TestCase):
         self.assertFalse(PS.site_tree_clear(d, mid[0], mid[1], 3))
         self.assertTrue(PS.site_tree_clear(d, mid[0] + 40, mid[1] - 40, 3))
 
+    def test_ground_openings_over_below_grade_water(self):
+        self.assertEqual(PS.site_openings(site_req()), [])
+        self.assertEqual(PS.site_openings(req()), [])
+        poly = [[0, 0], [100, 0], [100, -50], [0, -50]]
+        d = site_req()
+        d["site"]["openings"] = [poly, [[0, 0], [1, 1]]]
+        with self.assertRaises(PS.BadRequest):  # an outline needs three points or more
+            PS.validate(d)
+        d["site"]["openings"] = [poly]
+        self.assertEqual(PS.site_openings(PS.validate(d)), [poly])
+        for bad in ("x", [[[0, "a"], [1, 0], [1, 1]]], [[[0, 0, 0], [1, 0, 0], [1, 1, 0]]]):
+            d["site"]["openings"] = bad
+            with self.assertRaises(PS.BadRequest):
+                PS.validate(d)
+
+    def test_renderer_cuts_the_lawn(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "photo_render.py")).read()
+        self.assertIn("PS.site_openings(D)", src)
+        self.assertIn('bm.operation = "DIFFERENCE"', src)
+        self.assertIn("cut.hide_render = True", src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -232,6 +232,31 @@ TREES = os.environ.get("TREES", "1") == "1"
 gm, _ = principled("lawn", (0.09, 0.14, 0.05, 1), 0.9)
 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
 OUTDOORS = [box("ground", cx - 400, cx + 400, cy - 400, cy + 400, GZ - 0.05, GZ, gm)]
+# site mode: open the lawn over below-grade water (the model's own pool / canal surfaces show at their level)
+for oi, poly in enumerate(PS.site_openings(D)):
+    pts = [(q[0] * IN, -q[1] * IN) for q in poly]
+    area2 = sum(pts[i - 1][0] * pts[i][1] - pts[i][0] * pts[i - 1][1] for i in range(len(pts)))
+    if abs(area2) < 1e-6:
+        continue
+    if area2 < 0:
+        pts.reverse()  # counter-clockwise, so the cutter's faces point out
+    n = len(pts)
+    verts = [(x, y, GZ - 0.5) for x, y in pts] + [(x, y, GZ + 0.5) for x, y in pts]
+    faces = [list(range(n - 1, -1, -1)), list(range(n, 2 * n))] + [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
+    me = bpy.data.meshes.new("opening%d" % oi)
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    cut = bpy.data.objects.new("opening%d" % oi, me)
+    col.objects.link(cut)
+    cut.hide_render = True
+    bm = OUTDOORS[0].modifiers.new("open%d" % oi, "BOOLEAN")
+    bm.operation = "DIFFERENCE"
+    bm.object = cut
+    try:
+        bm.solver = "EXACT"
+    except Exception:
+        pass
+    stats["groundOpenings"] = oi + 1
 if TREES:  # scenery seen through the windows (as in the approved render); not part of the design
     random.seed(7)
     tm, _ = principled("trees", (0.05, 0.11, 0.035, 1), 0.85)

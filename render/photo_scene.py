@@ -95,6 +95,11 @@ def validate(d):
         if not (isinstance(s, dict) and s.get("kind") in ("interior", "exterior") and _num(s.get("grade"))
                 and isinstance(s.get("bounds"), list) and len(s["bounds"]) == 4 and all(_num(v) for v in s["bounds"])):
             raise BadRequest("bad site")
+        o = s.get("openings")
+        if o is not None and not (isinstance(o, list) and len(o) <= 200 and all(
+                isinstance(poly, list) and 3 <= len(poly) <= 2000 and all(
+                    isinstance(q, list) and len(q) == 2 and all(_num(v) for v in q) for q in poly) for poly in o)):
+            raise BadRequest("bad site openings")
     return d
 
 
@@ -103,6 +108,14 @@ def site(d):
     inches. None for BOP's own room requests, which render exactly as before."""
     s = d.get("site")
     return s if isinstance(s, dict) and s.get("kind") in ("interior", "exterior") else None
+
+
+def site_openings(d):
+    """Site mode: plan outlines (BOP inches, [x, z] points) where the lawn is opened so below-grade water (a pool, a
+    canal behind its bulkhead) shows at its own level, as ARCHCAD's 3D tab opens its ground plane (F233). [] if none."""
+    s = site(d)
+    o = s.get("openings") if s else None
+    return [poly for poly in o if len(poly) >= 3] if isinstance(o, list) else []
 
 
 def backdrop_shown(d):

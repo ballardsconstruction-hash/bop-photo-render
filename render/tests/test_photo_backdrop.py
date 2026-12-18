@@ -20,17 +20,19 @@ class Backdrop(unittest.TestCase):
         self.assertIn("film_transparent_glass = False", SRC)
 
     def test_backdrop_is_bops_3d_background(self):
-        self.assertIn('os.environ.get("BACKDROP", "f4f1ea")', SRC)
+        self.assertIn('os.environ.get("BACKDROP", PS.backdrop_color(D))', SRC)
 
 
-class BackdropOnlyForRooms(unittest.TestCase):
-    """ARCHCAD site pictures (T372) see the sky, lawn and site directly; BOP's room pictures keep the backdrop."""
+class BackdropForRoomsAndSites(unittest.TestCase):
+    """Room pictures and (owner 2026-12-18) ARCHCAD site pictures both get the plain backdrop."""
 
     def test_room_requests_get_the_backdrop(self):
         self.assertTrue(PS.backdrop_shown(req()))
 
-    def test_site_requests_see_the_outdoors(self):
+    def test_site_requests_get_archcads_blank_background(self):
+        self.assertEqual(PS.backdrop_color(req()), "f4f1ea")
         for kind in ("exterior", "interior"):
             d = req()
             d["site"] = {"kind": kind, "grade": -6, "bounds": [0, 100, 0, 100], "top": 150}
-            self.assertFalse(PS.backdrop_shown(d))
+            self.assertTrue(PS.backdrop_shown(d))
+            self.assertEqual(PS.backdrop_color(d), "dbe0d2")

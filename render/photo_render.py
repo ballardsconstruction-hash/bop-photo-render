@@ -228,7 +228,7 @@ elif PS.ceiling_shown(D):
 else:
     stats["ceiling"] = False
 
-TREES = os.environ.get("TREES", "1") == "1"
+TREES = os.environ.get("TREES", "1") == "1" and not SITE  # owner 2026-12-18: nothing added around ARCHCAD site pictures
 gm, _ = principled("lawn", (0.09, 0.14, 0.05, 1), 0.9)
 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
 OUTDOORS = [box("ground", cx - 400, cx + 400, cy - 400, cy + 400, GZ - 0.05, GZ, gm)]
@@ -283,10 +283,10 @@ if TREES:  # scenery seen through the windows (as in the approved render); not p
 # Owner 2026-12-16: in BOP's room pictures the outdoors shows only through the windows (glass), never around the edges
 # where the room is cut away. The camera does not see the lawn, trees or sky directly; behind the cut-off room is a
 # plain backdrop (BOP's own 3D background colour), laid in after the render. The sky still lights the room as before.
-# ARCHCAD site pictures (T372) are whole buildings on their own site: the camera sees the sky, the lawn and the model's
-# own site, so no backdrop there.
+# Owner 2026-12-18: ARCHCAD site pictures get the same blank backdrop (ARCHCAD's 3D background colour) and no added
+# trees; the camera sees only the model's own site.
 BACKDROP_ON = PS.backdrop_shown(D)
-BACKDROP = os.environ.get("BACKDROP", "f4f1ea")
+BACKDROP = os.environ.get("BACKDROP", PS.backdrop_color(D))
 BACKDROP_RGB = [int(BACKDROP[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
 if BACKDROP_ON:
     for o in OUTDOORS:

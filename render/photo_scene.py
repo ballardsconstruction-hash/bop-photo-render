@@ -120,9 +120,15 @@ def site_openings(d):
 
 def backdrop_shown(d):
     """Owner 2026-12-16: BOP's room pictures show the outdoors only through the window glass, with a plain backdrop
-    where the room is cut away. ARCHCAD site pictures (T372) are whole buildings on their own site: the camera sees
-    the sky, the lawn and the model's site directly, so no backdrop."""
-    return site(d) is None
+    where the room is cut away. Owner 2026-12-18: ARCHCAD site pictures too: a blank background like the 3D view,
+    nothing added (no extra lawn, trees or sky in view); only the model's own site shows."""
+    return True
+
+
+def backdrop_color(d):
+    """BOP's 3D background for room pictures; ARCHCAD's 3D view background for site pictures (owner 2026-12-18
+    screenshot: #dbe0d2)."""
+    return "dbe0d2" if site(d) is not None else "f4f1ea"
 
 
 def site_exposure(d):

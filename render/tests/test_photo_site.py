@@ -45,7 +45,7 @@ class SiteMode(unittest.TestCase):
         L = math.hypot(vx, vy)
         h = math.hypot(s[0], s[1])
         ang = math.degrees(math.acos((s[0] * vx + s[1] * vy) / (L * h)))
-        self.assertAlmostEqual(ang, 35.0, places=4)  # light travels the way the camera looks: the seen faces are lit
+        self.assertAlmostEqual(ang, PS.SITE_SUN_OFF_VIEW, places=4)  # light travels the way the camera looks: the seen faces are lit
 
     def test_fill_only_indoors(self):
         self.assertIsNone(PS.site_fill(site_req("exterior")))

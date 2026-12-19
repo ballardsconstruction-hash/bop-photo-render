@@ -31,7 +31,7 @@ jobs:
       - name: Demo house variants
         run: |
           set -e
-          V='{"a":{},"b":{"exposure":-1.0},"c":{"exposure":-1.5,"sunTurn":30},"d":{"view":"AgX","exposure":-0.3,"sunTurn":30,"saturation":1.15},"e":{"exposure":-1.2,"sunTurn":30,"sun":1.4,"sky":0.7}}'
+          V='{"a":{},"b":{"sunTurn":-130},"c":{"view":"AgX"},"d":{"contrast":0.1,"saturation":1.1},"e":{"quality":"high"}}'
           for n in a b c d e; do
             python -c "import json,gzip,sys;d=json.load(gzip.open('render/check/demo-house.json.gz'));d['output']['settings']=json.loads(sys.argv[1])[sys.argv[2]];json.dump(d,open('/tmp/v.json','w'))" "$V" $n
             ~/bpy-venv/bin/python render/photo_render.py /tmp/v.json /tmp/out_$n > /tmp/log_$n.txt 2>&1 || { tail -40 /tmp/log_$n.txt; exit 1; }

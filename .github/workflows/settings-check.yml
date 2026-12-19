@@ -2,6 +2,8 @@
 name: Photo settings check
 on:
   workflow_dispatch:
+  push:
+    branches: [settings-check]
 permissions:
   contents: read
 jobs:

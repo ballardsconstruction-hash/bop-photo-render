@@ -1,0 +1,38 @@
+# Checks the Photo window settings in real Blender on a tiny test scene (no customer data, no keys). Run by hand.
+name: Photo settings check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ~/bpy-venv
+          key: bpy-${{ runner.os }}-${{ runner.arch }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('render/requirements.txt') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv ~/bpy-venv
+          ~/bpy-venv/bin/pip install --quiet --no-cache-dir -r render/requirements.txt
+      - name: Render without settings and with every setting
+        run: |
+          set -e
+          python render/check/make_request.py /tmp/plain.json
+          python render/check/make_request.py /tmp/all.json '{"exposure":0.5,"gamma":1.1,"temperature":4500,"tint":10,"brightness":0.05,"contrast":0.2,"saturation":1.3,"glow":0.5,"vignette":0.5,"sun":1.5,"sunTurn":60,"sunHeight":30,"sunSoftness":8,"sky":1.2,"fill":0.5,"lights":2,"fStop":4,"bounces":12,"view":"Filmic","contrastLook":"High","quality":"draft","sunColor":"#ffd8a0","background":"#ffffff","denoise":true}'
+          python render/check/make_request.py /tmp/std.json '{"view":"Standard","contrastLook":"Punchy","quality":"high"}'
+          for n in plain all std; do
+            ~/bpy-venv/bin/python render/photo_render.py /tmp/$n.json /tmp/out_$n > /tmp/log_$n.txt 2>&1 || { tail -40 /tmp/log_$n.txt; exit 1; }
+            echo "== $n"; grep -E "^DONE" /tmp/log_$n.txt; python -c "import json;d=json.load(open('/tmp/out_$n/render.json'));print({k:d.get(k) for k in ('look','whiteBalance','samples','backdrop','settings')})"
+            python -c "import base64;print('IMG_$n', base64.b64encode(open('/tmp/out_$n/preview.jpg','rb').read()).decode())"
+          done

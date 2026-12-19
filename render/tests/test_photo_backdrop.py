@@ -20,7 +20,7 @@ class Backdrop(unittest.TestCase):
         self.assertIn("film_transparent_glass = False", SRC)
 
     def test_backdrop_is_bops_3d_background(self):
-        self.assertIn('os.environ.get("BACKDROP", PS.backdrop_color(D))', SRC)
+        self.assertIn('os.environ.get("BACKDROP", S.get("background") or PS.backdrop_color(D))', SRC)
 
 
 class BackdropForRoomsAndSites(unittest.TestCase):

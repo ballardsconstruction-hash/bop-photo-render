@@ -307,3 +307,125 @@ def material_kind(g):
     if g.get("r", 0.8) <= 0.4 and g.get("m", 0) < 0.1:
         return "polished"
     return "plain"
+
+
+# ---------------- owner 2026-12-18: "I want all the options that blender offers for this function" ----------------
+# Photo settings the user dials in on the Photo window (ARCHCAD and BOP). Every one is optional; a missing or bad value
+# keeps today's look. Numbers are clamped to these ranges; choices must be one of the listed names.
+VIEWS = ("AgX", "Filmic", "Standard", "Khronos PBR Neutral")
+CONTRASTS = ("Very Low", "Low", "Medium Low", "Base", "Medium High", "High", "Very High", "Punchy", "Greyscale")
+QUALITIES = {"draft": 0.5, "standard": 1.0, "high": 4.0, "best": 8.0}  # x the size's samples (capped at 512)
+SETTINGS = {
+    # color (Blender's Color Management)
+    "exposure": (-3.0, 3.0, 0.0), "gamma": (0.5, 2.0, 1.0),
+    "temperature": (2000.0, 12000.0, 6500.0), "tint": (-50.0, 50.0, 0.0),
+    # picture (applied to the finished image)
+    "brightness": (-0.5, 0.5, 0.0), "contrast": (-0.5, 0.5, 0.0), "saturation": (0.0, 2.0, 1.0),
+    "glow": (0.0, 1.0, 0.0), "vignette": (0.0, 1.0, 0.0),
+    # light (x today's value; the sun turn is degrees around from over the camera's shoulder)
+    "sun": (0.0, 3.0, 1.0), "sunTurn": (-180.0, 180.0, 0.0), "sunHeight": (0.0, 90.0, 0.0),
+    "sunSoftness": (0.0, 15.0, 2.5), "sky": (0.0, 3.0, 1.0), "fill": (0.0, 3.0, 1.0), "lights": (0.0, 3.0, 1.0),
+    # camera
+    "fStop": (0.0, 22.0, 0.0),  # 0 = everything sharp; 1.4-22 = depth of field focused on the 3D view's target
+    # render
+    "bounces": (2.0, 16.0, 8.0),
+}
+HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
+
+
+def settings(d):
+    """The request's photo settings, clamped; {} when none. Keys missing from the result keep today's look."""
+    s = (d.get("output") or {}).get("settings")
+    if not isinstance(s, dict):
+        return {}
+    out = {}
+    for k, (lo, hi, _) in SETTINGS.items():
+        v = s.get(k)
+        if _num(v):
+            out[k] = min(hi, max(lo, float(v)))
+    if s.get("view") in VIEWS:
+        out["view"] = s["view"]
+    if s.get("contrastLook") in CONTRASTS:
+        out["contrastLook"] = s["contrastLook"]
+    if s.get("quality") in QUALITIES:
+        out["quality"] = s["quality"]
+    for k in ("sunColor", "background"):
+        if isinstance(s.get(k), str) and HEX.match(s[k]):
+            out[k] = s[k].lstrip("#").lower()
+    if isinstance(s.get("denoise"), bool):
+        out["denoise"] = s["denoise"]
+    return out
+
+
+def look_name(view, contrast):
+    """Blender's look names for a view transform and a contrast choice, most specific first."""
+    if not contrast:
+        return []
+    return [f"{view} - {contrast}", f"{view} - {contrast} Contrast", contrast, f"{contrast} Contrast"]
+
+
+def samples_for(base, s):
+    """The size's samples x the chosen render quality, 1-512."""
+    return max(1, min(512, int(round(base * QUALITIES.get(s.get("quality"), 1.0)))))
+
+
+def turn_sun(direction, s):
+    """The sun direction turned around the vertical by sunTurn degrees and set to sunHeight degrees (0 = as today)."""
+    x, y, z = direction
+    t = math.radians(s.get("sunTurn", 0.0))
+    x, y = x * math.cos(t) - y * math.sin(t), x * math.sin(t) + y * math.cos(t)
+    if s.get("sunHeight"):
+        e = math.radians(max(2.0, s["sunHeight"]))
+        L = math.hypot(x, y) or 1.0
+        x, y, z = x / L * math.cos(e), y / L * math.cos(e), -math.sin(e)
+    return (x, y, z)
+
+
+def finish(px, s):
+    """Picture adjustments on display values (numpy N x 4 float array, rows of the image, alpha kept):
+    brightness, contrast, saturation, then vignette. Returns the array."""
+    import numpy as np
+    rgb = px[:, :3]
+    if s.get("brightness"):
+        rgb += s["brightness"]
+    if s.get("contrast"):
+        rgb[:] = (rgb - 0.5) * (1.0 + 2.0 * s["contrast"]) + 0.5
+    if "saturation" in s and s["saturation"] != 1.0:
+        g = (rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32))[:, None]
+        rgb[:] = g + (rgb - g) * s["saturation"]
+    np.clip(rgb, 0.0, 1.0, out=rgb)
+    return px
+
+
+def vignette(px, w, h, amount):
+    """Darken toward the corners (amount 0-1)."""
+    import numpy as np
+    if not amount:
+        return px
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r = np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2)) / math.sqrt(2)
+    k = (1.0 - amount * 0.6 * np.clip((r - 0.35) / 0.65, 0, 1) ** 2).reshape(-1, 1)
+    px[:, :3] *= k
+    return px
+
+
+def glow(px, w, h, amount):
+    """Soft glow around bright areas (windows, lights, sunlit faces): bright parts blurred and added back."""
+    import numpy as np
+    if not amount:
+        return px
+    img = px[:, :3].reshape(h, w, 3)
+    f = 8
+    hh, ww = h // f, w // f
+    small = img[: hh * f, : ww * f].reshape(hh, f, ww, f, 3).mean(axis=(1, 3))
+    bright = np.clip(small - 0.75, 0, None) * 4.0
+    for _ in range(3):  # three box blurs ~ a gaussian
+        for ax in (0, 1):
+            bright = (np.roll(bright, 1, ax) + bright + np.roll(bright, -1, ax)) / 3.0
+    up = np.repeat(np.repeat(bright, f, 0), f, 1)
+    full = np.zeros_like(img)
+    full[: hh * f, : ww * f] = up
+    img += full * amount * 0.5
+    np.clip(img, 0, 1, out=img)
+    px[:, :3] = img.reshape(-1, 3)
+    return px

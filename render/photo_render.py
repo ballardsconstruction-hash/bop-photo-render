@@ -41,6 +41,13 @@ MODE = OUT["mode"]
 LK = dict(PS.LOOK[MODE])
 SITE = PS.site(D)  # ARCHCAD whole-building picture (T372); None for BOP's room requests
 LK["exposure"] = PS.site_exposure(D) if SITE else PS.exposure(D)
+S = PS.settings(D)  # owner 2026-12-18: the Photo window's settings; {} keeps today's look
+LK["exposure"] += S.get("exposure", 0.0)
+for k in ("sky", "sun", "fill"):
+    LK[k] *= S.get(k, 1.0)
+LK["emission"] *= S.get("lights", 1.0)
+if "sunColor" in S:
+    LK["sun_color"] = tuple(int(S["sunColor"][i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 for k, env in (("exposure", "EXPO"), ("sky", "SKY"), ("sun", "SUN"), ("fill", "FILL")):
     if os.environ.get(env):
         LK[k] = float(os.environ[env])
@@ -286,7 +293,7 @@ if TREES:  # scenery seen through the windows (as in the approved render); not p
 # Owner 2026-12-18: ARCHCAD site pictures get the same blank backdrop (ARCHCAD's 3D background colour) and no added
 # trees; the camera sees only the model's own site.
 BACKDROP_ON = PS.backdrop_shown(D)
-BACKDROP = os.environ.get("BACKDROP", PS.backdrop_color(D))
+BACKDROP = os.environ.get("BACKDROP", S.get("background") or PS.backdrop_color(D))
 BACKDROP_RGB = [int(BACKDROP[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
 if BACKDROP_ON:
     for o in OUTDOORS:
@@ -300,7 +307,7 @@ world = bpy.data.worlds.new("sky")
 scn.world = world
 world.use_nodes = True
 wn, wl = world.node_tree.nodes, world.node_tree.links
-sd = Vector(PS.site_sun_direction(D) if SITE else PS.sun_direction(D))
+sd = Vector(PS.turn_sun(PS.site_sun_direction(D) if SITE else PS.sun_direction(D), S))
 if os.environ.get("SUNDIR"):
     sd = Vector([float(v) for v in os.environ["SUNDIR"].split(",")]).normalized()
 sky = wn.new("ShaderNodeTexSky")
@@ -322,7 +329,7 @@ wl.new(sky.outputs["Color"], bg.inputs["Color"])
 
 sun = bpy.data.lights.new("sun", "SUN")
 sun.energy = LK["sun"]
-sun.angle = math.radians(2.5)
+sun.angle = math.radians(S.get("sunSoftness", 2.5))
 sun.color = LK["sun_color"]
 so = bpy.data.objects.new("sun", sun)
 col.objects.link(so)
@@ -354,29 +361,52 @@ col.objects.link(cam)
 scn.camera = cam
 cam.location = C["location"]
 cam.rotation_euler = (Vector(C["target"]) - Vector(C["location"])).to_track_quat("-Z", "Y").to_euler()
+if S.get("fStop", 0.0) >= 1.0:  # depth of field, focused where the 3D view looks
+    cd.dof.use_dof = True
+    cd.dof.focus_distance = (Vector(C["target"]) - Vector(C["location"])).length
+    cd.dof.aperture_fstop = S["fStop"]
 
 # ---------------- render ----------------
 W, Hh = max(64, int(C["width"] * args.scale)), max(64, int(C["height"] * args.scale))
 scn.render.engine = "CYCLES"
 scn.cycles.device = "CPU"
-scn.cycles.samples = args.samples or OUT["samples"]
+scn.cycles.samples = args.samples or PS.samples_for(OUT["samples"], S)
 scn.cycles.use_adaptive_sampling = True
-scn.cycles.use_denoising = True
+scn.cycles.use_denoising = S.get("denoise", True)
 try:
     scn.cycles.denoiser = "OPENIMAGEDENOISE"
 except Exception:
     pass
-scn.cycles.max_bounces = 8
+scn.cycles.max_bounces = int(S.get("bounces", 8))
 scn.cycles.diffuse_bounces = 4
 scn.cycles.glossy_bounces = 4
 scn.cycles.transmission_bounces = 8
 scn.cycles.light_sampling_threshold = 0.01
-scn.view_settings.view_transform = "AgX"
+VIEW = S.get("view", "AgX")
 try:
-    scn.view_settings.look = LK["look"]
+    scn.view_settings.view_transform = VIEW
 except Exception:
-    pass
+    VIEW = "AgX"
+    scn.view_settings.view_transform = VIEW
+looks = PS.look_name(VIEW, S["contrastLook"]) if "contrastLook" in S else ([LK["look"]] if VIEW == "AgX" else [])
+stats["look"] = "None"
+for name in looks + ["None"]:
+    try:
+        scn.view_settings.look = name
+        stats["look"] = name
+        break
+    except Exception:
+        pass
 scn.view_settings.exposure = LK["exposure"]
+scn.view_settings.gamma = S.get("gamma", 1.0)
+if "temperature" in S or "tint" in S:  # white balance (Blender 4.3+)
+    try:
+        scn.view_settings.use_white_balance = True
+        scn.view_settings.white_balance_temperature = S.get("temperature", 6500.0)
+        scn.view_settings.white_balance_tint = S.get("tint", 0.0)
+    except Exception:
+        stats["whiteBalance"] = "not available in this Blender"
+stats["settings"] = S
 scn.render.resolution_x, scn.render.resolution_y, scn.render.resolution_percentage = W, Hh, 100
 scn.render.threads_mode = "AUTO"
 scn.render.film_transparent = BACKDROP_ON  # room pictures: direct view of the world (around the cut-off room) -> backdrop below
@@ -403,8 +433,11 @@ px = np.empty(len(img.pixels), dtype=np.float32)
 img.pixels.foreach_get(px)
 px = px.reshape(-1, 4)
 a = px[:, 3:4]
+PS.finish(px, S)  # brightness, contrast, color strength on the model (the backdrop stays its own color)
 px[:, :3] = px[:, :3] * a + np.array(BACKDROP_RGB, dtype=np.float32) * (1.0 - a)
 px[:, 3] = 1.0
+PS.glow(px, W, Hh, S.get("glow", 0.0))
+PS.vignette(px, W, Hh, S.get("vignette", 0.0))
 stats["backdropShare"] = round(float((a < 0.5).mean()), 4)
 img.pixels.foreach_set(px.ravel())
 img.file_format = "JPEG"

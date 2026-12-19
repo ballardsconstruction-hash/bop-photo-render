@@ -28,13 +28,12 @@ jobs:
         run: |
           python -m venv ~/bpy-venv
           ~/bpy-venv/bin/pip install --quiet --no-cache-dir -r render/requirements.txt
-      - name: Demo house, live worker (main) vs this branch
+      - name: Demo house variants
         run: |
           set -e
-          mkdir -p /tmp/old/render && git show origin/main:render/photo_render.py > /tmp/old/render/photo_render.py && git show origin/main:render/photo_scene.py > /tmp/old/render/photo_scene.py
-          for who in old new; do
-            dir=render; [ $who = old ] && dir=/tmp/old/render
-            ~/bpy-venv/bin/python $dir/photo_render.py render/check/demo-house.json.gz /tmp/out_$who > /tmp/log_$who.txt 2>&1 || { tail -40 /tmp/log_$who.txt; exit 1; }
-            echo "== $who"; grep -E "^DONE" /tmp/log_$who.txt; python -c "import json;d=json.load(open('/tmp/out_$who/render.json'));print({k:d.get(k) for k in ('look','samples','backdrop')})"
-            python -c "import base64;print('IMG_$who', base64.b64encode(open('/tmp/out_$who/photo.jpg','rb').read()).decode())"
+          V='{"a":{},"b":{"exposure":-1.0},"c":{"exposure":-1.5,"sunTurn":30},"d":{"view":"AgX","exposure":-0.3,"sunTurn":30,"saturation":1.15},"e":{"exposure":-1.2,"sunTurn":30,"sun":1.4,"sky":0.7}}'
+          for n in a b c d e; do
+            python -c "import json,gzip,sys;d=json.load(gzip.open('render/check/demo-house.json.gz'));d['output']['settings']=json.loads(sys.argv[1])[sys.argv[2]];json.dump(d,open('/tmp/v.json','w'))" "$V" $n
+            ~/bpy-venv/bin/python render/photo_render.py /tmp/v.json /tmp/out_$n > /tmp/log_$n.txt 2>&1 || { tail -40 /tmp/log_$n.txt; exit 1; }
+            python -c "import base64;print('IMG_$n', base64.b64encode(open('/tmp/out_$n/preview.jpg','rb').read()).decode())"
           done

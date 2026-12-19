@@ -429,3 +429,52 @@ def glow(px, w, h, amount):
     np.clip(img, 0, 1, out=img)
     px[:, :3] = img.reshape(-1, 3)
     return px
+
+
+# ---------------- owner 2026-12-18: "they change colors a lot and don't look too real" ----------------
+# Real surfaces for ARCHCAD's plain-colored pieces: a little color variation and surface relief from procedural
+# textures (no image files), by the piece's item name (ARCHCAD photoItem: kind, or kind:finish / kind:water).
+# Each: (color variation +-, variation scale /m, relief scale /m, relief strength, roughness, metallic).
+SURFACES = {
+    "turf": (0.22, 2.5, 70.0, 0.35, 0.95, 0.0),
+    "concrete": (0.05, 1.5, 140.0, 0.10, 0.85, 0.0),
+    "pavers": (0.10, 3.0, 45.0, 0.15, 0.80, 0.0),
+    "stone": (0.08, 3.0, 50.0, 0.12, 0.75, 0.0),
+    "travertine": (0.07, 2.0, 60.0, 0.10, 0.55, 0.0),
+    "gravel": (0.15, 12.0, 90.0, 0.40, 0.95, 0.0),
+    "asphalt": (0.06, 6.0, 220.0, 0.20, 0.92, 0.0),
+    "mulch": (0.20, 8.0, 60.0, 0.40, 0.98, 0.0),
+    "shingle": (0.10, 5.0, 30.0, 0.30, 0.88, 0.0),
+    "stucco": (0.04, 2.5, 160.0, 0.14, 0.92, 0.0),
+    "brick": (0.12, 6.0, 80.0, 0.15, 0.85, 0.0),
+    "wood": (0.10, 1.0, 40.0, 0.06, 0.70, 0.0),
+    "composite": (0.06, 1.0, 40.0, 0.05, 0.65, 0.0),
+    "tile": (0.04, 2.0, 60.0, 0.04, 0.25, 0.0),
+    "water": (0.03, 0.8, 4.0, 0.06, 0.03, 0.0),
+    "foliage": (0.20, 5.0, 40.0, 0.20, 0.80, 0.0),
+    "metal": (0.02, 2.0, 0.0, 0.0, 0.35, 0.7),
+    "iron": (0.02, 2.0, 0.0, 0.0, 0.40, 0.6),
+}
+KIND_SURFACE = {"roof": "shingle", "wall-exterior": "stucco", "slab": "concrete", "footing": "concrete",
+                "equipment-pad": "concrete", "land-canopy": "foliage", "fascia": None}
+
+
+def surface_of(item):
+    """The surface for a piece's item name, or None (left as its plain color)."""
+    item = str(item or "")
+    if ":" in item:
+        kind, fin = item.split(":", 1)
+        if fin == "pool-water":
+            fin = "tile"  # the pool shell; its water is kind:water
+        if fin in SURFACES:
+            return fin
+        return KIND_SURFACE.get(kind)
+    return KIND_SURFACE.get(item)
+
+
+def site_view(d, s):
+    """Color look for the picture: what the user picked, else Khronos PBR Neutral for ARCHCAD site pictures (keeps the
+    model's colors), AgX for BOP's room pictures (as approved)."""
+    if s.get("view"):
+        return s["view"]
+    return "Khronos PBR Neutral" if site(d) is not None else "AgX"

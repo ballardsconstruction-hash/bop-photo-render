@@ -96,10 +96,10 @@ MAT = {}
 
 
 def mat_for(g):
-    key = (g["rgb"], round(g.get("a", 1), 2), g.get("r", 0.8), g.get("m", 0), g.get("e", 0), g.get("tex"))
+    key = (g["rgb"], round(g.get("a", 1), 2), g.get("r", 0.8), g.get("m", 0), g.get("e", 0), g.get("tex"), PS.surface_of(g.get("item")))
     if key in MAT:
         return MAT[key]
-    h, a, r, mt, e, tex = key
+    h, a, r, mt, e, tex, surf = key
     kind = PS.material_kind(g)
     m, b = principled(f"m{len(MAT)}_{kind}", PS.rgba(h), max(0.05, r), mt)
     if kind == "glass":
@@ -137,8 +137,55 @@ def mat_for(g):
         b.inputs["Anisotropic"].default_value = 0.5
     elif kind == "polished":
         b.inputs["Coat Weight"].default_value = 0.25
+    if surf and kind not in ("glass", "light", "texture"):
+        add_surface(m, b, surf, PS.rgba(h))
     MAT[key] = m
     return m
+
+
+def add_surface(m, b, surf, rgba):
+    """Owner 2026-12-18: a real surface (color variation and relief) on a plain-colored piece."""
+    var, vscale, rscale, rstrength, rough, metal = PS.SURFACES[surf]
+    N, L = m.node_tree.nodes, m.node_tree.links
+    tc = N.new("ShaderNodeTexCoord")
+    b.inputs["Roughness"].default_value = rough
+    b.inputs["Metallic"].default_value = metal
+    if var:
+        if surf == "brick":
+            br = N.new("ShaderNodeTexBrick")
+            br.inputs["Scale"].default_value = 4.0
+            c = rgba
+            br.inputs["Color1"].default_value = c
+            br.inputs["Color2"].default_value = tuple(v * 0.82 for v in c[:3]) + (1,)
+            br.inputs["Mortar"].default_value = (0.75, 0.73, 0.70, 1)
+            L.new(tc.outputs["Object"], br.inputs["Vector"])
+            L.new(br.outputs["Color"], b.inputs["Base Color"])
+        else:
+            nz = N.new("ShaderNodeTexNoise")
+            nz.inputs["Scale"].default_value = vscale
+            nz.inputs["Detail"].default_value = 4.0
+            L.new(tc.outputs["Object"], nz.inputs["Vector"])
+            mr = N.new("ShaderNodeMapRange")
+            mr.inputs["To Min"].default_value = 1.0 - var
+            mr.inputs["To Max"].default_value = 1.0 + var
+            L.new(nz.outputs["Fac"], mr.inputs["Value"])
+            mix = N.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            mix.inputs[6].default_value = rgba
+            L.new(mr.outputs["Result"], mix.inputs[7])
+            L.new(mix.outputs[2], b.inputs["Base Color"])
+    if rstrength:
+        rz = N.new("ShaderNodeTexNoise")
+        rz.inputs["Scale"].default_value = rscale
+        rz.inputs["Detail"].default_value = 2.0
+        L.new(tc.outputs["Object"], rz.inputs["Vector"])
+        bp = N.new("ShaderNodeBump")
+        bp.inputs["Strength"].default_value = rstrength
+        bp.inputs["Distance"].default_value = 0.01
+        L.new(rz.outputs["Fac"], bp.inputs["Height"])
+        L.new(bp.outputs["Normal"], b.inputs["Normal"])
 
 
 # ---------------- BOP geometry: items, floor and walls ----------------
@@ -325,7 +372,13 @@ sky.sun_elevation = math.asin(max(0.02, -sd.z))
 sky.sun_rotation = math.atan2(-sd.x, -sd.y) % (2 * math.pi)
 bg = wn["Background"]
 bg.inputs["Strength"].default_value = LK["sky"]
-wl.new(sky.outputs["Color"], bg.inputs["Color"])
+if SITE:  # owner 2026-12-18: the open blue sky turned everything blue; light by a mostly neutral sky
+    hs = wn.new("ShaderNodeHueSaturation")
+    hs.inputs["Saturation"].default_value = 0.35
+    wl.new(sky.outputs["Color"], hs.inputs["Color"])
+    wl.new(hs.outputs["Color"], bg.inputs["Color"])
+else:
+    wl.new(sky.outputs["Color"], bg.inputs["Color"])
 
 sun = bpy.data.lights.new("sun", "SUN")
 sun.energy = LK["sun"]
@@ -382,7 +435,7 @@ scn.cycles.diffuse_bounces = 4
 scn.cycles.glossy_bounces = 4
 scn.cycles.transmission_bounces = 8
 scn.cycles.light_sampling_threshold = 0.01
-VIEW = S.get("view", "AgX")
+VIEW = PS.site_view(D, S)
 try:
     scn.view_settings.view_transform = VIEW
 except Exception:

@@ -42,6 +42,12 @@ LK = dict(PS.LOOK[MODE])
 SITE = PS.site(D)  # ARCHCAD whole-building picture (T372); None for BOP's room requests
 LK["exposure"] = PS.site_exposure(D) if SITE else PS.exposure(D)
 S = PS.settings(D)  # owner 2026-12-18: the Photo window's settings; {} keeps today's look
+VIEW = PS.site_view(D, S)
+if SITE:  # owner 2026-12-18: true colors (PBR Neutral), stronger sun and softer sky for crisper shadows (checked on the demo house)
+    LK["sun"] *= PS.SITE_SUN
+    LK["sky"] *= PS.SITE_SKY
+    if VIEW == "Khronos PBR Neutral":
+        LK["exposure"] += PS.SITE_NEUTRAL_EXPOSURE
 LK["exposure"] += S.get("exposure", 0.0)
 for k in ("sky", "sun", "fill"):
     LK[k] *= S.get(k, 1.0)
@@ -435,7 +441,6 @@ scn.cycles.diffuse_bounces = 4
 scn.cycles.glossy_bounces = 4
 scn.cycles.transmission_bounces = 8
 scn.cycles.light_sampling_threshold = 0.01
-VIEW = PS.site_view(D, S)
 try:
     scn.view_settings.view_transform = VIEW
 except Exception:

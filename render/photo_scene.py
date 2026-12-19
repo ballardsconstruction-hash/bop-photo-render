@@ -103,6 +103,12 @@ def validate(d):
     return d
 
 
+# Site pictures (owner 2026-12-18, checked on ARCHCAD's demo house): sun 65 degrees off the view direction (was 35:
+# faces lit flat), 1.4x sun and 0.7x sky for crisper shadows, PBR Neutral exposed 1.2 stops under the AgX value.
+SITE_SUN_OFF_VIEW = 65
+SITE_SUN, SITE_SKY, SITE_NEUTRAL_EXPOSURE = 1.4, 0.7, -1.2
+
+
 def site(d):
     """ARCHCAD's whole-building picture (T372): {kind: interior | exterior, grade, bounds [x0, x1, z0, z1], top} in BOP
     inches. None for BOP's own room requests, which render exactly as before."""
@@ -146,7 +152,7 @@ def site_sun_direction(d):
     vx, vy = to_blender(*c["t"])[0] - to_blender(*c["p"])[0], to_blender(*c["t"])[1] - to_blender(*c["p"])[1]
     L = math.hypot(vx, vy)
     vx, vy = (vx / L, vy / L) if L > 1e-6 else (-0.6, -0.35)
-    t = math.radians(35)
+    t = math.radians(SITE_SUN_OFF_VIEW)
     hx, hy = vx * math.cos(t) - vy * math.sin(t), vx * math.sin(t) + vy * math.cos(t)
     return (hx * math.cos(elev), hy * math.cos(elev), -math.sin(elev))
 
